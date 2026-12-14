@@ -156,10 +156,10 @@ test("contribute uses BRAIN_AGENT_TRAILER when committing", () => {
   assert.match(log.stdout, /Co-Authored-By: OpenAI Codex <codex@openai.com>/);
 });
 
-// --- auto-merge of knowledge-only contributions ---
+// --- contribute: auto-merge of knowledge-only PRs ---
 // Hermetic end-to-end runs of `contribute`. A fake `gh` on PATH answers for GitHub out of a local
-// bare repo, and a git insteadOf rule sends the tokened https push/pull to that same bare repo —
-// so the real branch, commit, push, classification and merge decision all run, with no network.
+// bare repo, and a git insteadOf rule sends the tokened https fetch/push/pull to that same bare
+// repo — so the real branch, commit, push, classification and merge decision all run, with no network.
 
 const FAKE_GH = String.raw`#!/usr/bin/env node
 // Test double for the GitHub CLI: the bare repo in FAKE_GH_BARE plays GitHub. PR #7 is the one PR.
@@ -167,39 +167,37 @@ const fs = require("fs");
 const { execFileSync } = require("child_process");
 const a = process.argv.slice(2);
 const bare = process.env.FAKE_GH_BARE;
-fs.appendFileSync(bare + "/gh.log", JSON.stringify(a) + "\n");
+fs.appendFileSync(bare + "/gh.log", a.join(" ") + "\n");
 const git = (...args) => execFileSync("git", ["-C", bare, ...args], { encoding: "utf8" });
 const after = (flag) => a[a.indexOf(flag) + 1];
 const head = () => fs.readFileSync(bare + "/pr-head", "utf8");
 const refuse = (msg) => { console.error(msg); process.exit(1); };
+const changed = () => git("diff", "--name-status", "-M", "main..." + head()).trim().split("\n").map((l) => l.split("\t"));
 
 if (a[0] === "pr" && a[1] === "create") {
   fs.writeFileSync(bare + "/pr-head", after("--head"));
   console.log("https://github.com/you/mybrain/pull/7");
+} else if (a[0] === "api" && a[1] === "graphql") {
+  // FAKE_GH_MERGEABLE is the sequence GitHub answers with, one value per read; the last one sticks.
+  const seq = (process.env.FAKE_GH_MERGEABLE || "MERGEABLE").split(",");
+  const reads = fs.readFileSync(bare + "/gh.log", "utf8").split("\n").filter((l) => l.startsWith("api graphql")).length;
+  console.log(JSON.stringify({ data: { repository: {
+    squashMergeAllowed: process.env.FAKE_GH_SQUASH !== "off", mergeCommitAllowed: true,
+    pullRequest: { mergeable: seq[Math.min(reads, seq.length) - 1], changedFiles: Number(process.env.FAKE_GH_CHANGED_FILES || changed().length) },
+  } } }));
 } else if (a[0] === "api") {
   const route = a.find((x) => x.startsWith("repos/"));
   if (route.includes("/contents/brain.config.yml")) process.stdout.write(git("show", "main:brain.config.yml"));
-  else if (route.endsWith("/pulls/7/files")) process.stdout.write(git("diff", "--name-only", "--no-renames", "main..." + head()));
-  else console.log(process.env.FAKE_GH_REPO || "{}");
-} else if (a[0] === "pr" && a[1] === "view") {
-  if (after("--json") === "state") console.log(JSON.stringify({ state: fs.existsSync(bare + "/pr-merged") ? "MERGED" : "OPEN" }));
   else {
-    // FAKE_GH_MERGEABLE is the sequence GitHub answers with, one value per poll; the last one sticks.
-    const seq = (process.env.FAKE_GH_MERGEABLE || "MERGEABLE").split(",");
-    const n = fs.existsSync(bare + "/polls") ? Number(fs.readFileSync(bare + "/polls", "utf8")) : 0;
-    fs.writeFileSync(bare + "/polls", String(n + 1));
-    console.log(JSON.stringify({ mergeable: seq[Math.min(n, seq.length - 1)] }));
+    // pulls/7/files through the tool's --jq: status, filename, previous_filename — tab-separated
+    const STATUS = { A: "added", M: "modified", D: "removed", R: "renamed" };
+    for (const [st, one, two] of changed()) console.log([STATUS[st[0]], two || one, two ? one : ""].join("\t"));
   }
 } else if (a[0] === "pr" && a[1] === "merge") {
-  if (a.includes("--auto")) {
-    if (process.env.FAKE_GH_AUTO === "refuse") refuse("GraphQL: Auto merge is not allowed for this repository");
-  } else {
-    if (process.env.FAKE_GH_MERGE === "refuse")
-      refuse("X Pull request you/mybrain#7 is not mergeable: the base branch policy prohibits the merge.\nadd the --auto flag.");
-    git("update-ref", "refs/heads/main", "refs/heads/" + head());   // a fast-forward stands in for the merge
-    if (a.includes("--delete-branch")) git("update-ref", "-d", "refs/heads/" + head());
-    fs.writeFileSync(bare + "/pr-merged", "1");
-  }
+  if (process.env.FAKE_GH_MERGE === "refuse")
+    refuse("X Pull request you/mybrain#7 is not mergeable: the base branch policy prohibits the merge.\nadd the --auto flag.");
+  if (after("--match-head-commit") !== git("rev-parse", "refs/heads/" + head()).trim()) refuse("Head branch was modified.");
+  git("update-ref", "refs/heads/main", "refs/heads/" + head());   // a fast-forward stands in for the merge
 }
 `;
 
@@ -209,222 +207,239 @@ ingestion: local
 dimensions:
   - name: technical
     blurb: "architecture, backend, clients, infra"
-  - name: product
-    blurb: "what we're building and why"
+  - name: r.and.d             # dots are legal in a dimension name (brain-init allows them)
+    blurb: "experiments"
 infra_folders:
   - _inbox        # loading dock
   - decisions     # the decisions log (ADRs)
+integrations:
+  - name: tools               # a list of names that is NOT the dimensions block
 glossary_note: ubiquitous-language
 `;
 const CAPTURE = "_inbox/manual-2026-02-02-0900.md";
+const PR_URL = "https://github.com/you/mybrain/pull/7";
 
-// A Brain clone under a fake $HOME plus the bare repo that plays its GitHub remote. Returns null
-// when git is too old for `init -b` (keeps the suite portable, like the tests above).
-function ghBrain({ config = BRAIN_CONFIG_YML } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "brain-merge-"));
-  const bare = path.join(home, "github.git");
-  const dir = path.join(home, ".brain", "mybrain");
-  const bin = path.join(home, "bin");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
-  const env = {
-    ...process.env, HOME: home, BRAIN_CONFIG: "", BRAIN_DIR: "", GH_TOKEN: "tok",
-    PATH: bin + path.delimiter + process.env.PATH, FAKE_GH_BARE: bare,
+// A Brain clone under a fake $HOME plus the bare repo that plays its GitHub remote, built once and
+// copied per test. null when git is too old for `init -b` (keeps the suite portable).
+let template;
+function ghBrain() {
+  const ghEnv = (home) => ({
+    HOME: home, GH_TOKEN: "tok", FAKE_GH_BARE: path.join(home, "github.git"),
+    PATH: path.join(home, "bin") + path.delimiter + process.env.PATH,
     GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `url.${bare}.insteadOf`,
+    GIT_CONFIG_KEY_0: `url.${path.join(home, "github.git")}.insteadOf`,
     GIT_CONFIG_VALUE_0: "https://x-access-token:tok@github.com/you/mybrain.git",
+  });
+  const make = (home) => {
+    const env = ghEnv(home);
+    const dir = path.join(home, ".brain", "mybrain");
+    const bare = env.FAKE_GH_BARE;
+    const g = (args, cwd = dir) => spawnSync("git", args, { encoding: "utf8", cwd, env: { ...process.env, ...env } });
+    const write = (rel, text = "x\n") => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    return { home, dir, bare, env, g, write };
   };
-  const g = (args, cwd = dir) => spawnSync("git", args, { encoding: "utf8", cwd, env });
-  if (g(["init", "--bare", "-b", "main", bare], home).status !== 0) return null;
-  g(["init", "-b", "main", dir], home);
-  g(["config", "user.email", "test@example.com"]);
-  g(["config", "user.name", "Test Agent"]);
-  g(["remote", "add", "origin", "https://github.com/you/mybrain.git"]);
-  const write = (rel, text = "x\n") => {
-    const file = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, text);
-  };
-  write("brain.config.yml", config);
-  write("README.md", "# mybrain\n");
-  write("_inbox/_TEMPLATE.md", "template\n");
-  write("_inbox/manual-2026-01-01-0000.md", "an older capture, already on main\n");
-  write("technical/index.md", "# technical\n");
-  g(["add", "-A"]);
-  g(["commit", "-m", "init brain"]);
-  g(["push", bare, "main:main"]);
+  if (template === undefined) {
+    const t = make(fs.mkdtempSync(path.join(os.tmpdir(), "brain-merge-template-")));
+    fs.mkdirSync(path.join(t.home, "bin"));
+    fs.mkdirSync(t.dir, { recursive: true });
+    fs.writeFileSync(path.join(t.home, "bin", "gh"), FAKE_GH, { mode: 0o755 });
+    if (t.g(["init", "--bare", "-b", "main", t.bare], t.home).status !== 0) template = null;
+    else {
+      t.g(["init", "-b", "main", t.dir], t.home);
+      t.g(["config", "user.email", "test@example.com"]);
+      t.g(["config", "user.name", "Test Agent"]);
+      t.write("brain.config.yml", BRAIN_CONFIG_YML);
+      t.write("README.md", "# mybrain\n");
+      t.write("_inbox/_TEMPLATE.md", "template\n");
+      t.write("_inbox/manual-2026-01-01-0000.md", "an older capture, already on main\n");
+      t.write("technical/index.md", "# technical\n");
+      t.g(["add", "-A"]);
+      t.g(["commit", "-m", "init brain"]);
+      t.g(["push", t.bare, "main:main"]);
+      template = t.home;
+    }
+  }
+  if (!template) return null;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "brain-merge-"));
+  fs.cpSync(template, home, { recursive: true });
+  const b = make(home);
   return {
-    dir, bare, g, write,
-    contribute: (args = [], extraEnv = {}) => spawnSync("node",
-      [BIN, "contribute", "--brain", "mybrain", "--message", "Capture: test", ...args],
-      { encoding: "utf8", cwd: home, env: { ...env, ...extraEnv } }),
-    // every `gh` invocation of the run, one string each
-    ghCalls: () => fs.readFileSync(path.join(bare, "gh.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l).join(" ")),
-    // is this path on the remote's main?
-    onMain: (rel) => g(["cat-file", "-e", `main:${rel}`], bare).status === 0,
-    branch: () => g(["branch", "--show-current"]).stdout.trim(),
+    ...b,
+    // Two things hold for every outcome: a PR left open is still a success, and stdout is the URL only.
+    contribute: (args = [], extraEnv = {}) => {
+      const r = syncWithEnv(["contribute", "--brain", "mybrain", "--message", "Capture: test", ...args], home, { ...b.env, ...extraEnv });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), PR_URL);
+      return r;
+    },
+    ghCalls: () => fs.readFileSync(path.join(b.bare, "gh.log"), "utf8").trim().split("\n"),
+    merges() { return this.ghCalls().filter((c) => c.startsWith("pr merge")); },
+    // commit + push straight to the remote's main, leaving the clone on it — "the team changed main"
+    onRemoteMain: (rel, text) => { b.write(rel, text); b.g(["add", "-A"]); b.g(["commit", "-m", "change " + rel]); b.g(["push", b.bare, "main:main"]); },
+    remoteHas: (rel) => b.g(["cat-file", "-e", `main:${rel}`], b.bare).status === 0,
+    remoteFile: (rel) => b.g(["show", `main:${rel}`], b.bare).stdout,
+    branch: () => b.g(["branch", "--show-current"]).stdout.trim(),
+    pending: () => b.g(["branch", "--list", "brain-sync/*", "--format=%(refname:short)"]).stdout.trim().split("\n").filter(Boolean),
+    has: (rel) => fs.existsSync(path.join(b.dir, rel)),
   };
 }
-const merges = (b) => b.ghCalls().filter((c) => c.startsWith("pr merge"));
+const scenario = (name, body) => test(name, () => { const b = ghBrain(); if (b) body(b); });
+// The clone after a PR was left open: back on the default branch, the contribution kept on its own branch.
+function assertHeld(b) {
+  assert.deepEqual(b.merges(), [], "no merge was attempted");
+  assert.ok(!b.remoteHas(CAPTURE), "nothing reached the remote's main");
+  assert.equal(b.branch(), "main", "the clone is not left parked on the contribution branch");
+  assert.ok(!b.has(CAPTURE), "the pending contribution is not in the default branch's working copy");
+  assert.equal(b.pending().length, 1, "the contribution keeps its local branch");
+}
 
-test("contribute merges a capture-only PR and leaves the clone current on the default branch", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute merges a capture-only PR and leaves the clone current on the default branch", (b) => {
   b.write(CAPTURE, "a decision worth keeping\n");
   const r = b.contribute();
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), "https://github.com/you/mybrain/pull/7", "stdout stays the PR URL only");
   assert.match(r.stderr, /knowledge-only PR — merged into main \(squash\)/);
-  assert.deepEqual(merges(b), ["pr merge 7 --repo you/mybrain --squash --delete-branch"]);
-  assert.ok(b.onMain(CAPTURE), "the capture is on the remote's main");
-  assert.equal(b.branch(), "main", "the clone is back on the default branch");
-  assert.ok(fs.existsSync(path.join(b.dir, CAPTURE)), "the merged capture is in the working copy");
-  assert.equal(b.g(["branch", "--list", "brain-sync/*"]).stdout.trim(), "", "the contribution branch is gone");
+  const [merge, ...more] = b.merges();
+  assert.deepEqual(more, []);
+  const m = merge.match(/^pr merge 7 --repo you\/mybrain --squash --delete-branch --match-head-commit ([0-9a-f]{40})$/);
+  assert.ok(m, merge);
+  assert.equal(m[1], b.g(["rev-parse", "main"], b.bare).stdout.trim(), "it merged exactly the commit it pushed");
+  assert.ok(b.remoteHas(CAPTURE), "the capture is on the remote's main");
+  assert.equal(b.branch(), "main");
+  assert.ok(b.has(CAPTURE), "the merged capture is in the working copy");
+  assert.deepEqual(b.pending(), [], "the contribution branch is gone");
 });
 
-test("contribute merges notes, ADRs, attachments, the glossary and a capture removal as knowledge", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute merges notes, ADRs, attachments, the glossary, a move and a capture's filing as knowledge", (b) => {
   b.write("technical/caching.md");
-  b.write("technical/index.md", "# technical\n- [[caching]]\n");
-  b.write("product/specs/onboarding.md");
+  b.write("r.and.d/findings.md");
   b.write("decisions/ADR-0001-cache.md");
   b.write("_attachments/diagram.pdf");
   b.write("ubiquitous-language.md");
-  fs.rmSync(path.join(b.dir, "_inbox/manual-2026-01-01-0000.md"));   // local ingestion files the capture
+  b.g(["mv", "technical/index.md", "technical/moc.md"]);                // a rename inside knowledge is a move
+  fs.rmSync(path.join(b.dir, "_inbox/manual-2026-01-01-0000.md"));      // local ingestion files the capture
   const r = b.contribute();
-  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /merged into main/);
-  assert.ok(b.onMain("product/specs/onboarding.md"));
-  assert.ok(!b.onMain("_inbox/manual-2026-01-01-0000.md"), "the filed capture left _inbox on main");
+  assert.ok(b.remoteHas("r.and.d/findings.md") && b.remoteHas("technical/moc.md"));
+  assert.ok(!b.remoteHas("_inbox/manual-2026-01-01-0000.md"), "the filed capture left _inbox on main");
 });
 
-// Each of these is the Brain's machinery: one such path in the PR keeps the whole PR open.
-for (const [what, change] of [
-  ["brain.config.yml", (b) => b.write("brain.config.yml", BRAIN_CONFIG_YML + "  - name: infra\n")],
-  [".github/workflows/ingest.yml", (b) => b.write(".github/workflows/ingest.yml")],
-  ["README.md", (b) => b.write("README.md", "# mybrain, edited\n")],
-  ["_inbox/_TEMPLATE.md", (b) => b.write("_inbox/_TEMPLATE.md", "a new schema\n")],
-  ["tools/hack.mjs", (b) => b.write("tools/hack.mjs")],
-  ["infra/index.md", (b) => b.write("infra/index.md")],                 // not a configured dimension
-  ["technical/.obsidian/app.json", (b) => b.write("technical/.obsidian/app.json")],
-  ["notes.md", (b) => b.write("notes.md")],                            // a root file that is not the glossary
+// Each path here is the Brain's machinery: one of them in a PR keeps the whole PR open, the
+// knowledge in it included. Two runs cover them all — the message names up to five offenders.
+for (const paths of [
+  ["brain.config.yml", ".github/workflows/ingest.yml", "README.md", "_inbox/_TEMPLATE.md", "_inbox/nested/raw.md"],
+  ["tools/hack.mjs", "infra/index.md", "technical/.obsidian/app.json", "notes.md"],
 ]) {
-  test(`contribute leaves a PR that touches ${what} open for a human`, () => {
-    const b = ghBrain();
-    if (!b) return;
-    b.write(CAPTURE);          // real knowledge rides along — it must not carry the machinery in
-    change(b);
+  scenario(`contribute leaves a PR open when it touches ${paths.join(", ")}`, (b) => {
+    b.write(CAPTURE);
+    for (const p of paths) b.write(p, p === "brain.config.yml" ? BRAIN_CONFIG_YML + "auto_merge: true\n" : "edited\n");
     const r = b.contribute();
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), "https://github.com/you/mybrain/pull/7");
-    assert.match(r.stderr, /PR left open — it touches the Brain's machinery/);
-    assert.ok(r.stderr.includes(what), `names the offending path: ${r.stderr}`);
-    assert.deepEqual(merges(b), [], "no merge was attempted");
-    assert.ok(!b.onMain(CAPTURE));
-    assert.match(b.branch(), /^brain-sync\//, "the clone stays on the contribution branch");
+    const line = r.stderr.split("\n").find((l) => l.includes("PR left open"));
+    assert.ok(line.startsWith("brain-sync: PR left open — it touches the Brain's machinery, a human merges it: "), line);
+    assert.deepEqual(line.split(": ").pop().split(", ").sort(), [...paths].sort(), "every machinery path is named, and only those");
+    assertHeld(b);
   });
 }
 
-test("contribute treats a rename out of the machinery as machinery", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute treats a rename out of the machinery as machinery", (b) => {
   b.g(["mv", "README.md", "technical/readme-as-a-note.md"]);
   const r = b.contribute();
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /PR left open — it touches the Brain's machinery.*README\.md/);
-  assert.deepEqual(merges(b), []);
+  assert.ok(r.stderr.includes("PR left open — it touches the Brain's machinery, a human merges it: README.md\n"), r.stderr);
+  assert.deepEqual(b.merges(), []);
 });
 
-test("contribute honors auto_merge: false in the Brain's config", () => {
-  const b = ghBrain({ config: BRAIN_CONFIG_YML + "auto_merge: false   # every PR waits for a human\n" });
-  if (!b) return;
+scenario("contribute leaves a PR that removes a filed note open", (b) => {
+  b.write(CAPTURE);
+  fs.rmSync(path.join(b.dir, "technical/index.md"));
+  const r = b.contribute();
+  assert.ok(r.stderr.includes("PR left open — it removes filed knowledge, a human merges it: technical/index.md\n"), r.stderr);
+  assertHeld(b);
+});
+
+scenario("contribute does not carry an earlier, held contribution into the next PR", (b) => {
+  b.write("README.md", "# mybrain, with a machinery change\n");
+  assert.match(b.contribute().stderr, /PR left open — it touches the Brain's machinery/);
+  b.write(CAPTURE);
+  const r = b.contribute(["--message", "Capture: the next one"]);
+  assert.match(r.stderr, /merged into main/);
+  assert.ok(b.remoteHas(CAPTURE));
+  assert.equal(b.remoteFile("README.md"), "# mybrain\n", "the held README change did not ride in");
+});
+
+scenario("contribute branches off the remote's base even when the clone sits on another branch", (b) => {
+  b.g(["checkout", "-b", "left-here-by-an-older-version"]);
+  b.write("README.md", "# an unmerged machinery commit under HEAD\n");
+  b.g(["commit", "-am", "held for a human"]);
   b.write(CAPTURE);
   const r = b.contribute();
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /PR left open — auto_merge: false in brain\.config\.yml/);
-  assert.deepEqual(merges(b), []);
+  assert.match(r.stderr, /merged into main/);
+  assert.equal(b.remoteFile("README.md"), "# mybrain\n", "the commit under HEAD is not in the PR");
+  assert.equal(b.branch(), "main");
 });
 
-test("contribute reads the policy from the base branch, not from a stale clone", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute reads the policy from the base branch, not from a stale clone", (b) => {
   // The team switches auto-merge off on main; this clone has not pulled that commit.
-  b.write("brain.config.yml", BRAIN_CONFIG_YML + "auto_merge: false\n");
-  b.g(["commit", "-am", "require a human on every merge"]);
-  b.g(["push", b.bare, "main:main"]);
+  b.onRemoteMain("brain.config.yml", BRAIN_CONFIG_YML + "auto_merge: false   # every PR waits for a human\n");
   b.g(["reset", "--hard", "HEAD~1"]);
   b.write(CAPTURE);
   const r = b.contribute();
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /PR left open — auto_merge: false in brain\.config\.yml/);
-  assert.deepEqual(merges(b), []);
+  assert.ok(r.stderr.includes("PR left open — auto_merge: false in brain.config.yml\n"), r.stderr);
+  assertHeld(b);
 });
 
-test("contribute --no-merge opens the PR and asks GitHub nothing further", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute fails closed on an auto_merge value it does not recognise", (b) => {
+  b.onRemoteMain("brain.config.yml", BRAIN_CONFIG_YML + "auto_merge: flase\n");
+  b.write(CAPTURE);
+  const r = b.contribute();
+  assert.ok(r.stderr.includes("PR left open — auto_merge: flase in brain.config.yml\n"), r.stderr);
+  assert.deepEqual(b.merges(), []);
+});
+
+scenario("contribute --no-merge opens the PR and asks GitHub nothing further", (b) => {
   b.write(CAPTURE);
   const r = b.contribute(["--no-merge"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /PR left open — --no-merge/);
-  assert.equal(b.ghCalls().length, 1, "only `gh pr create` ran");
+  assert.ok(r.stderr.includes("PR left open — --no-merge\n"), r.stderr);
+  assert.deepEqual(b.ghCalls().map((c) => c.split(" ").slice(0, 2).join(" ")), ["pr create"]);
+  assertHeld(b);
 });
 
-test("contribute leaves a conflicting PR open", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute leaves a conflicting PR open", (b) => {
   b.write(CAPTURE);
   const r = b.contribute([], { FAKE_GH_MERGEABLE: "CONFLICTING" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /PR left open — it conflicts with main/);
-  assert.deepEqual(merges(b), []);
+  assert.ok(r.stderr.includes("PR left open — it conflicts with main\n"), r.stderr);
+  assertHeld(b);
 });
 
-test("contribute waits for GitHub to compute mergeability before merging", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute asks again while GitHub is still computing mergeability", (b) => {
   b.write(CAPTURE);
-  const r = b.contribute([], { FAKE_GH_MERGEABLE: "UNKNOWN,MERGEABLE" });
-  assert.equal(r.status, 0, r.stderr);
+  const r = b.contribute([], { FAKE_GH_MERGEABLE: "UNKNOWN,UNKNOWN,MERGEABLE" });
   assert.match(r.stderr, /merged into main/);
-  assert.equal(b.ghCalls().filter((c) => c.startsWith("pr view")).length, 2, "polled until it was known");
+  assert.equal(b.ghCalls().filter((c) => c.startsWith("api graphql")).length, 3);
 });
 
-test("contribute uses a merge commit when the repo does not allow squash", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute uses a merge commit when the repo does not allow squash", (b) => {
   b.write(CAPTURE);
-  const r = b.contribute([], { FAKE_GH_REPO: JSON.stringify({ allow_squash_merge: false, allow_merge_commit: true }) });
-  assert.equal(r.status, 0, r.stderr);
+  const r = b.contribute([], { FAKE_GH_SQUASH: "off" });
   assert.match(r.stderr, /merged into main \(merge\)/);
-  assert.deepEqual(merges(b), ["pr merge 7 --repo you/mybrain --merge --delete-branch"]);
+  assert.match(b.merges()[0], /^pr merge 7 --repo you\/mybrain --merge --delete-branch /);
 });
 
-test("contribute hands a PR on a protected branch to GitHub auto-merge, never --admin", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute relays a refusal from GitHub and never forces the merge", (b) => {
   b.write(CAPTURE);
   const r = b.contribute([], { FAKE_GH_MERGE: "refuse" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /GitHub auto-merge armed \(squash\)/);
-  assert.deepEqual(merges(b), [
-    "pr merge 7 --repo you/mybrain --squash --delete-branch",
-    "pr merge 7 --repo you/mybrain --squash --auto",
-  ]);
-  assert.ok(!b.ghCalls().some((c) => c.includes("--admin")));
-  assert.ok(!b.onMain(CAPTURE), "nothing merged yet");
-  assert.match(b.branch(), /^brain-sync\//);
+  assert.ok(r.stderr.includes(
+    "PR left open — GitHub refused the merge: X Pull request you/mybrain#7 is not mergeable: the base branch policy prohibits the merge.\n"), r.stderr);
+  assert.ok(!r.stderr.includes("add the --auto flag"), "only the first line of gh's message is relayed");
+  assert.equal(b.merges().length, 1, "one attempt, no retry with other flags");
+  assert.ok(!b.ghCalls().some((c) => /--admin|--auto/.test(c)));
+  assert.ok(!b.remoteHas(CAPTURE));
+  assert.equal(b.branch(), "main");
 });
 
-test("contribute still succeeds, PR open, when GitHub refuses both the merge and auto-merge", () => {
-  const b = ghBrain();
-  if (!b) return;
+scenario("contribute leaves the PR open when GitHub lists fewer files than the PR changes", (b) => {
   b.write(CAPTURE);
-  const r = b.contribute([], { FAKE_GH_MERGE: "refuse", FAKE_GH_AUTO: "refuse" });
-  assert.equal(r.status, 0, "an unmerged PR is still a successful contribution: " + r.stderr);
-  assert.equal(r.stdout.trim(), "https://github.com/you/mybrain/pull/7");
-  assert.match(r.stderr, /PR left open — GitHub refused the merge: X Pull request you\/mybrain#7 is not mergeable/);
-  assert.ok(!r.stderr.includes("add the --auto flag"), "only the first line of gh's message is relayed");
+  const r = b.contribute([], { FAKE_GH_CHANGED_FILES: "3001" });
+  assert.ok(r.stderr.includes("PR left open — GitHub listed only 1 of its 3001 changed files\n"), r.stderr);
+  assertHeld(b);
 });
