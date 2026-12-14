@@ -52,9 +52,13 @@
 // which files it changes and merges it at once when EVERY one of them lies in the Brain's knowledge
 // areas — _inbox/ captures, _attachments/, decisions/, the dimension folders and the glossary note.
 // Any other path is the Brain's machinery (brain.config.yml, .github/, README, tooling, dotfiles,
-// the _inbox schema docs) and leaves the PR open for a human, always. A Brain opts out with
-// `auto_merge: false` in its brain.config.yml; one call opts out with --no-merge. Policy and
-// dimensions are read from the BASE branch on the remote, never from this clone's working copy.
+// the _inbox schema docs) and leaves the PR open for a human, always; so does removing a filed
+// note. A Brain opts out with `auto_merge: false` in its brain.config.yml; one call opts out with
+// --no-merge. Policy and dimensions are read from the BASE branch on the remote, never from this
+// clone's working copy. A refusal from GitHub (a protected branch) is relayed, never forced.
+//
+// The clone: `contribute` branches off the remote's base — never off whatever is checked out —
+// and always returns the clone to the default branch afterwards, merged or not.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -109,8 +113,8 @@ Flags:
   --repo  <owner/name>  required for connect
   --no-merge       contribute: open the PR and leave it for a human
 contribute merges a PR that only touches knowledge (_inbox/, _attachments/, decisions/, the
-dimension folders, the glossary); anything else stays open. Brain-wide opt-out: auto_merge: false
-in brain.config.yml.
+dimension folders, the glossary); a PR that touches anything else, or removes a filed note, stays
+open for a human. Brain-wide opt-out: auto_merge: false in brain.config.yml.
 Env: BRAIN_CONFIG, BRAIN_DIR, BRAIN_TOKEN_ENV (default GH_TOKEN). Reads repo from brain.config.yml.`);
   process.exit(command ? 0 : 2);
 }
@@ -242,6 +246,12 @@ if (command === "config") {
 }
 if (command === "path") { console.log(cfg.brainDir); process.exit(0); }
 
+// The default branch IS the Brain: `read` puts the clone there and `contribute` returns it there.
+// Auth rides on the command line, never in .git/config.
+const checkoutDefault = () => git(["checkout", cfg.defaultBranch], cfg.brainDir);
+const pullDefault = (token, timeout) =>
+  run("git", ["pull", "--ff-only", authedRemote(cfg.repo, token), cfg.defaultBranch], { cwd: cfg.brainDir, timeout });
+
 // ---- command: read (clone-or-pull) ----
 if (command === "read") {
   const token = resolveToken(cfg.tokenEnv);
@@ -253,9 +263,9 @@ if (command === "read") {
     // older crashed run left a tokened URL persisted in origin (the old set-url dance could).
     const cur = git(["remote", "get-url", "origin"], cfg.brainDir).out;
     if (/x-access-token/.test(cur)) git(["remote", "set-url", "origin", `https://github.com/${cfg.repo}.git`], cfg.brainDir);
-    const ck = git(["checkout", cfg.defaultBranch], cfg.brainDir);
+    const ck = checkoutDefault();
     if (ck.code !== 0) log(`note: could not checkout ${cfg.defaultBranch}: ${ck.err}`);
-    const pull = git(["pull", "--ff-only", authedRemote(cfg.repo, token), cfg.defaultBranch], cfg.brainDir);
+    const pull = pullDefault(token);
     if (pull.code !== 0) die(redact(`pull failed: ${pull.err || pull.out}`));
   } else {
     if (fs.existsSync(cfg.brainDir) && fs.readdirSync(cfg.brainDir).length)
@@ -272,79 +282,103 @@ if (command === "read") {
 }
 
 // ---- auto-merge of knowledge-only contributions ----
-// The Brain's knowledge areas, read from a brain.config.yml text: the fixed folders every Brain
-// has, its dimension folders, and the glossary note. Dimension names are picked off the
-// `- name: <x>` lines with one regex — still no YAML parser (see README, "Scalar-only config reader").
+// The Brain's knowledge areas, from a brain.config.yml text: the folders every Brain has (the set
+// brain-init reserves), its dimension folders, and the glossary note. Dimension names are read off
+// the `- name:` lines of the `dimensions:` block, in the grammar brain-init enforces — one regex,
+// still no YAML parser. A name this cannot read is simply not a knowledge folder: the PR stays open.
 function knowledgeAreas(configText) {
-  const dims = [...configText.matchAll(/^[ \t]*-[ \t]*name:[ \t]*["']?([A-Za-z0-9][A-Za-z0-9_-]*)["']?[ \t]*(?:#.*)?$/gm)]
-    .map((m) => m[1]);
+  const lines = configText.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^dimensions\s*:\s*(#.*)?$/.test(l));
+  const rest = at === -1 ? [] : lines.slice(at + 1);
+  const end = rest.findIndex((l) => /^[^\s#]/.test(l));   // the next top-level key ends the block
+  const dims = (end === -1 ? rest : rest.slice(0, end))
+    .map((l) => l.match(/^\s*-\s*name:\s*["']?([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*(?:#.*)?$/))
+    .filter(Boolean).map((m) => m[1]);
   return {
-    dirs: new Set(["_inbox", "_attachments", "decisions", ...dims]),
+    dirs: new Set(["_attachments", "decisions", ...dims]),
     glossary: (readScalar(configText, "glossary_note") || "ubiquitous-language") + ".md",
   };
 }
-// The capture schema docs live in _inbox/ but define how the pipeline reads it — machinery.
-const INBOX_SCHEMA_DOCS = new Set(["_inbox/README.md", "_inbox/_TEMPLATE.md"]);
+// Mirrors SCHEMA_FILES in tools/classifier/new-captures.mjs: these live in _inbox/ but define how
+// the pipeline reads it — machinery.
+const SCHEMA_FILES = new Set(["_inbox/_TEMPLATE.md", "_inbox/README.md", "_inbox/.gitkeep"]);
 function isKnowledgePath(p, areas) {
   const segs = p.split("/");
-  if (segs.some((s) => s.startsWith("."))) return false;   // .github/, .obsidian/, .gitkeep, …
-  if (INBOX_SCHEMA_DOCS.has(p)) return false;
+  if (SCHEMA_FILES.has(p) || segs.some((s) => s.startsWith("."))) return false;   // .github/, .obsidian/, …
   if (segs.length === 1) return p === areas.glossary;
+  if (segs[0] === "_inbox") return segs.length === 2;   // direct children only, as the pipeline reads it
   return areas.dirs.has(segs[0]);
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // Merge the just-opened PR when it is knowledge-only. Default-escalate: whatever cannot be shown
-// to be knowledge-only stays open. Returns { state: "merged" | "armed" | "open", detail }.
-function autoMerge({ repo, base, url, token }) {
-  const open = (detail) => ({ state: "open", detail });
+// to be knowledge-only — within MERGE_BUDGET_MS — stays open. `ghRun(args, opts)` runs the GitHub
+// CLI; `sha` is the commit that was pushed. Returns { merged, note }; `note` is the line the user reads.
+const MERGE_BUDGET_MS = 30_000;
+function autoMerge({ gh: ghRun, repo, base, url, sha }) {
+  const open = (why) => ({ merged: false, note: `PR left open — ${why}` });
   if (opt.noMerge) return open("--no-merge");
-  // --repo / an explicit API path on every call, and a neutral cwd: gh must act through the API
-  // only, never run its own git in the Brain clone.
-  const gh = (args) => run("gh", args, { cwd: os.tmpdir(), env: { ...process.env, GH_TOKEN: token } });
   const num = (url.match(/\/pull\/(\d+)/) || [])[1];
   if (!num) return open("could not read the PR number from gh's output");
+  // One budget for all the reads: a GitHub brown-out must cost seconds, not the caller's session
+  // (the SessionEnd hook runs this inside a hard time limit).
+  const deadline = Date.now() + MERGE_BUDGET_MS;
+  const gh = (args) => ghRun(args, { timeout: Math.max(1, Math.min(12_000, deadline - Date.now())) });
+  const few = (list) => list.slice(0, 5).join(", ") + (list.length > 5 ? ", …" : "");
 
+  // 1. The Brain's policy and knowledge areas — from the base branch on the remote, never from
+  //    this clone. An absent key means on; any value but true/yes/on means off.
   const conf = gh(["api", "-H", "Accept: application/vnd.github.raw+json",
     `repos/${repo}/contents/brain.config.yml?ref=${encodeURIComponent(base)}`]);
   if (conf.code !== 0) return open(`could not read brain.config.yml on ${base}`);
-  if (/^(false|off|no)$/i.test(readScalar(conf.out, "auto_merge") || ""))
-    return open("auto_merge: false in brain.config.yml");
+  const policy = readScalar(conf.out, "auto_merge");
+  if (policy !== null && !["true", "yes", "on"].includes(policy.toLowerCase()))
+    return open(`auto_merge: ${policy} in brain.config.yml`);
 
-  // previous_filename: a rename counts on both ends, so machinery cannot be renamed into knowledge.
-  const files = gh(["api", "--paginate", `repos/${repo}/pulls/${num}/files`,
-    "--jq", ".[] | .filename, (.previous_filename // empty)"]);
-  const paths = files.code === 0 ? files.out.split("\n").filter(Boolean) : [];
-  if (!paths.length) return open("could not list the PR's files");
+  // 2. Every file the PR changes, as GitHub will merge it. A rename counts on both ends, so
+  //    machinery cannot be renamed into knowledge.
+  const listing = gh(["api", "--paginate", `repos/${repo}/pulls/${num}/files`,
+    "--jq", '.[] | [.status, .filename, (.previous_filename // "")] | @tsv']);
+  const files = listing.code === 0 ? listing.out.split("\n").filter(Boolean).map((l) => l.split("\t")) : [];
+  if (!files.length) return open("could not list the PR's files");
   const areas = knowledgeAreas(conf.out);
-  const machinery = paths.filter((p) => !isKnowledgePath(p, areas));
-  if (machinery.length)
-    return open(`it touches the Brain's machinery, a human merges it: ${machinery.slice(0, 5).join(", ")}${machinery.length > 5 ? ", …" : ""}`);
+  const machinery = files.flatMap(([, file, prev]) => [file, prev]).filter((p) => p && !isKnowledgePath(p, areas));
+  if (machinery.length) return open(`it touches the Brain's machinery, a human merges it: ${few(machinery)}`);
+  // Filing a capture removes it from _inbox/ — that is ingestion. Removing a note, an ADR or an
+  // attachment deletes knowledge, and nothing that deletes knowledge merges unattended.
+  const removed = files.filter(([status, file]) => status === "removed" && !file.startsWith("_inbox/")).map(([, file]) => file);
+  if (removed.length) return open(`it removes filed knowledge, a human merges it: ${few(removed)}`);
 
-  let method = "squash";   // one revertable commit per contribution; fall back to what the repo allows
-  try {
-    const r = JSON.parse(gh(["api", `repos/${repo}`]).out);
-    if (r.allow_squash_merge === false) method = r.allow_merge_commit === false ? "rebase" : "merge";
-  } catch {}
-
-  // GitHub computes mergeability asynchronously; a PR opened a second ago usually reads UNKNOWN.
-  const view = (field) => { try { return JSON.parse(gh(["pr", "view", num, "--repo", repo, "--json", field]).out)[field]; } catch { return null; } };
-  let mergeable = "UNKNOWN";
-  for (let i = 0; i < 8 && mergeable === "UNKNOWN"; i++) {
-    if (i) sleep(2000);
-    mergeable = view("mergeable") || "UNKNOWN";
+  // 3. Mergeability, the file count and the allowed merge methods in one query. GitHub computes
+  //    mergeability lazily — a PR opened a second ago reads UNKNOWN — so ask again, briefly.
+  const [owner, name] = repo.split("/");
+  const query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){squashMergeAllowed mergeCommitAllowed pullRequest(number:$n){mergeable changedFiles}}}";
+  let state = null;
+  for (const wait of [0, 500, 500, 1000, 2000, 2000, 4000, 4000]) {
+    if (Date.now() + wait >= deadline) break;
+    if (wait) sleep(wait);
+    try { state = JSON.parse(gh(["api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `r=${name}`, "-F", `n=${num}`]).out).data.repository; }
+    catch { state = null; }
+    if (state?.pullRequest?.mergeable !== "UNKNOWN") break;   // known — or the read itself failed
   }
-  if (mergeable === "CONFLICTING") return open(`it conflicts with ${base}`);
+  const pr = state?.pullRequest;
+  if (!pr) return open("could not read the PR's state from GitHub");
+  if (pr.mergeable === "CONFLICTING") return open(`it conflicts with ${base}`);
+  if (pr.changedFiles > files.length)   // the files endpoint stops at 3000
+    return open(`GitHub listed only ${files.length} of its ${pr.changedFiles} changed files`);
 
-  const merge = ["pr", "merge", num, "--repo", repo, `--${method}`];
-  const direct = gh([...merge, "--delete-branch"]);
-  if (direct.code === 0) return { state: "merged", detail: method };
-  // Refused: the base branch is protected (required checks or reviews). Never --admin past that —
-  // hand it to GitHub's own auto-merge, which lands the PR the moment the protection is satisfied.
-  if (gh([...merge, "--auto"]).code === 0)
-    return view("state") === "MERGED" ? { state: "merged", detail: method } : { state: "armed", detail: method };
-  return open(`GitHub refused the merge: ${(direct.err || direct.out).split("\n")[0]}`);
+  // 4. Merge exactly the commit that was classified — squash (one revertable commit per
+  //    contribution) or what the repo allows. A refusal is relayed, never forced: no --admin, and
+  //    no GitHub auto-merge either — that is a standing order on a branch others can still push to.
+  if (Date.now() >= deadline) return open("GitHub did not answer in time");
+  const method = state.squashMergeAllowed !== false ? "squash" : state.mergeCommitAllowed !== false ? "merge" : "rebase";
+  // Its own, generous limit: cutting a merge off mid-flight would report an open PR that merged.
+  const merge = ghRun(["pr", "merge", num, "--repo", repo, `--${method}`, "--delete-branch", "--match-head-commit", sha],
+    { timeout: MERGE_BUDGET_MS });
+  if (merge.code !== 0)
+    return open(`GitHub refused the merge: ${(merge.err || merge.out).split("\n")[0] || "no answer — check the PR, it may have merged"}`);
+  return { merged: true, note: `knowledge-only PR — merged into ${base} (${method}), no review wait` };
 }
 
 // ---- command: contribute (branch + commit + push + PR) ----
@@ -401,11 +435,20 @@ if (command === "contribute") {
   if (!git(["config", "user.name"], cfg.brainDir).out)
     git(["config", "user.name", "brain-sync agent"], cfg.brainDir);
 
-  // branch off a fresh base
+  // Branch off a FRESH base — the remote's tip, not whatever this clone has checked out — so the
+  // PR carries this contribution and nothing else. Branching off HEAD would stack every commit of
+  // a branch the clone was left on into this PR; with auto-merge, a change that was held for a
+  // human could then ride in behind a capture. Uncommitted edits travel with the checkout.
+  // (--dry-run stays offline and branches off HEAD.)
   const token = resolveToken(cfg.tokenEnv);
   if (!token && !opt.dryRun) die(`no token in $${cfg.tokenEnv} and 'gh auth token' empty — cannot push`);
-  const co = git(["checkout", "-b", branch], cfg.brainDir);
-  if (co.code !== 0) die(`could not create branch ${branch}: ${co.err}`);
+  const redact = (s) => (token ? String(s).split(token).join("***") : String(s));
+  if (!opt.dryRun) {
+    const fetch = run("git", ["fetch", "--no-tags", authedRemote(cfg.repo, token), base], { cwd: cfg.brainDir, timeout: 60_000 });
+    if (fetch.code !== 0) die(redact(`could not fetch ${base}: ${fetch.err || fetch.out || "timed out"}`));
+  }
+  const co = git(["checkout", "-b", branch, ...(opt.dryRun ? [] : ["FETCH_HEAD"])], cfg.brainDir);
+  if (co.code !== 0) die(`could not create branch ${branch} off ${opt.dryRun ? "HEAD" : base}: ${co.err}`);
 
   // stage ALL local changes — in a dedicated Brain clone every uncommitted change IS this
   // contribution (this is not a shared worktree; nobody else's work lives here).
@@ -426,34 +469,34 @@ if (command === "contribute") {
   }
 
   // push with the token on the command line — never persisted into .git/config
-  const redact = (s) => (token ? String(s).split(token).join("***") : String(s));
+  const sha = git(["rev-parse", "HEAD"], cfg.brainDir).out;
   const push = git(["push", authedRemote(cfg.repo, token), `${branch}:${branch}`], cfg.brainDir);
   if (push.code !== 0) die(redact(`push failed: ${push.err || push.out}`));
   log(`pushed ${branch}`);
 
-  // open the PR via gh, feeding it the token through GH_TOKEN
-  const pr = run("gh", [
+  // gh gets the token through GH_TOKEN. Outside `pr create` it runs from a neutral cwd with --repo
+  // or an explicit API path, so it acts through the API only and never runs git in the clone.
+  const gh = (args, opts = {}) => run("gh", args, { cwd: os.tmpdir(), env: { ...process.env, GH_TOKEN: token }, ...opts });
+  const pr = gh([
     "pr", "create", "--repo", cfg.repo, "--base", base, "--head", branch,
     "--title", opt.message, "--body", opt.body || opt.message,
-  ], { cwd: cfg.brainDir, env: { ...process.env, GH_TOKEN: token } });
+  ], { cwd: cfg.brainDir });
   if (pr.code !== 0) die(`gh pr create failed: ${pr.err || pr.out}`);
   const url = (pr.out.match(/https?:\/\/\S+/) || [pr.out])[0];
   console.log(url);   // stdout = the PR URL — printed before the merge step so it can never be lost
 
-  const merged = autoMerge({ repo: cfg.repo, base, url, token });
-  if (merged.state === "open") log(redact(`PR left open — ${merged.detail}`));
-  else if (merged.state === "armed")
-    log(`knowledge-only PR — GitHub auto-merge armed (${merged.detail}); it lands once ${base}'s branch protection is satisfied`);
-  else {
-    log(`knowledge-only PR — merged into ${base} (${merged.detail}), no review wait`);
-    // Leave the clone current: back on the default branch with the merge pulled in, so the next
-    // read sees this knowledge and the next contribution branches off a fresh base.
-    if (base === cfg.defaultBranch) {
-      const synced = git(["checkout", base], cfg.brainDir).code === 0
-        && git(["pull", "--ff-only", authedRemote(cfg.repo, token), base], cfg.brainDir).code === 0;
-      if (synced) git(["branch", "-D", branch], cfg.brainDir);
-      else log(`note: could not fast-forward the local clone to ${base} — run 'brain-sync read'`);
-    }
+  const { merged, note } = autoMerge({ gh, repo: cfg.repo, base, url, sha });
+  log(redact(note));
+
+  // Never leave the clone parked on the contribution branch, whatever the outcome. A parked clone
+  // stacks the next contribution on this one, and any other tool that pushes from the clone would
+  // push this branch's commits with it. A PR left open keeps its local branch; a merged one is
+  // pulled in, so the next read sees it.
+  if (checkoutDefault().code !== 0) log(`note: could not switch the clone back to ${cfg.defaultBranch} — run 'brain-sync read'`);
+  else if (merged) {
+    if (base === cfg.defaultBranch && pullDefault(token, MERGE_BUDGET_MS).code !== 0)
+      log(`note: merged, but could not fast-forward the clone to ${base} — run 'brain-sync read'`);
+    git(["branch", "-D", branch], cfg.brainDir);   // its content is on the remote's base now
   }
   process.exit(0);
 }
