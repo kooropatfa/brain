@@ -18,6 +18,7 @@ private Brain instances, not here. A capture or note in a PR to this repo will b
 ```bash
 node tools/classifier/test.mjs
 node tools/reviewer/test.mjs
+node --test tools/brain-sync/*.test.mjs
 node integrations/n8n/normalize.test.mjs
 node integrations/n8n/slack-normalize.test.mjs
 node integrations/n8n/verify-lockstep.mjs
