@@ -54,9 +54,9 @@ To require a human on every merge, set `auto_merge: false` in this repo's review
 
 **Knowledge does not wait for a review; this repo's machinery always does.** A PR your agent opens
 merges on the spot when every file in it is knowledge — captures, notes, decisions, attachments,
-the glossary. A PR that touches `brain.config.yml`, `.github/`, this README or any tooling stays
-open until a human lands it. To put a human on every merge, set `auto_merge: false` in
-[`brain.config.yml`](./brain.config.yml).
+the glossary. A PR that touches `brain.config.yml`, `.github/`, this README or any tooling, or
+that removes a filed note, stays open until a human lands it. To make every PR your agents open
+wait for a human, set `auto_merge: false` in [`brain.config.yml`](./brain.config.yml).
 
 The PR link your agent gives you **is** the confirmation. You never touch a format or a folder —
 and a merge button only for changes to the Brain's own machinery.

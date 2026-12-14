@@ -61,22 +61,27 @@ node tools/brain-sync/brain-sync.mjs read --brain <name>
 node tools/brain-sync/brain-sync.mjs contribute --brain <name> --message "Add ADR-0007: foo decision"
 ```
 
-`contribute` creates a branch off the Brain's default branch, commits all local changes in the clone
-(with an agent co-author trailer), pushes, and opens a PR. It prints the **PR URL** on stdout.
+`contribute` fetches the Brain's default branch and creates a branch off its tip — never off
+whatever the clone has checked out — commits all local changes in the clone (with an agent
+co-author trailer), pushes, and opens a PR. It prints the **PR URL** on stdout.
 
 Then it decides whether the PR may merge without a review, from the list of files GitHub reports
 for it:
 
-- **Knowledge-only** — every changed path is an `_inbox/` capture, under `_attachments/`,
+- **Knowledge-only** — every changed path is a capture in `_inbox/`, under `_attachments/`,
   `decisions/` or a configured dimension folder, or is the glossary note. The PR is **merged at
-  once** (squash, remote branch deleted) and the clone is put back on the default branch, current.
+  once** (squash, exactly the commit that was pushed, remote branch deleted).
 - **Anything else is the Brain's machinery** — `brain.config.yml`, `.github/`, the README, tooling,
-  dotfiles, the `_inbox/` schema docs. One such path and the PR **stays open for a human**.
+  dotfiles, the `_inbox/` schema docs. One such path and the PR **stays open for a human**. So does
+  a PR that **removes filed knowledge** (a note, an ADR, an attachment).
 
 A Brain turns this off with `auto_merge: false` in its `brain.config.yml`; `--no-merge` turns it
-off for one call. On a protected base branch the merge is never forced: the PR is handed to
-GitHub's own auto-merge, or left open. stderr says which way it went; the exit code is `0` either
+off for one call. A refusal from GitHub — a protected base branch, a conflict — is relayed and
+the PR stays open; nothing is forced. stderr says which way it went; the exit code is `0` either
 way. Full rules: [`brain-sync-cli.md`](../../skills/brain/references/brain-sync-cli.md), "Auto-merge".
+
+Whatever the outcome, `contribute` ends with the clone back on the default branch: a merged
+contribution is pulled in, one left open stays on its own branch.
 
 Options: `--branch <name>` (default `brain-sync/<slug>-<hash>`), `--body <text>`, `--base <branch>`
 (default = config `default_branch`), `--no-merge` (leave the PR for a human), `--dry-run` (commit
@@ -98,7 +103,7 @@ With `--brain <name>` there is nothing to configure in your project: the clone's
 repo: owner/name          # REQUIRED — the knowledge repo this Brain syncs with
 default_branch: main      # optional, default "main"
 token_env: GH_TOKEN       # optional, default "GH_TOKEN" — name of the env var holding the token
-auto_merge: true          # optional, default true — false = every contribution PR waits for a human
+auto_merge: true          # optional, default true — anything but true/yes/on = every contribution PR waits for a human
 ```
 
 `auto_merge` and the dimension list are read from the **base branch on GitHub** when `contribute`
@@ -133,11 +138,17 @@ the duration of the push/pull and then scrubbed from `.git/config`.
   `default_branch`, `token_env`, `auto_merge`, `glossary_note`). It deliberately does **not** parse
   YAML arrays or block lists, so it cannot mis-handle a list value (the inline-array pitfall that
   affected a different, array-parsing tool in this project). The one list it needs — the dimension
-  names, for the auto-merge decision — is picked off the `- name: <x>` lines with a single regex,
-  and a name it cannot read simply is not a knowledge folder: the PR stays open.
-- **Auto-merge is default-escalate.** A PR merges only when every path in it is provably knowledge;
-  an unreadable policy, an unlisted file, an unknown folder, a conflict or a refusal from GitHub
-  all leave it open. Nothing is ever forced past branch protection.
+  names, for the auto-merge decision — is read off the `- name: <x>` lines of the `dimensions:`
+  block with a single regex, in the name grammar `brain-init` enforces; a name it cannot read
+  simply is not a knowledge folder, and the PR stays open.
+- **Auto-merge is default-escalate.** A PR merges only when every path in it is provably knowledge
+  and nothing filed is removed; an unreadable policy, an unlisted file, an unknown folder, a
+  conflict, a refusal from GitHub or no answer within 30 seconds all leave it open. Nothing is
+  ever forced past branch protection, and no GitHub auto-merge is left armed on a branch.
+- **The clone is never left on a contribution branch.** A parked clone stacks the next
+  contribution on the previous one, and any other tool that pushes from the clone would push that
+  branch's commits with it — so `contribute` starts from the remote's base and ends on the default
+  branch, every time.
 - **No coupling to repo structure.** brain-sync targets the Brain as an external repo over HTTPS; it
   does **not** use a Git submodule (rejected for the MVP) or a live Obsidian-MCP vault (deferred). It
   works whether or not the consuming project has decided how to mount the Brain.

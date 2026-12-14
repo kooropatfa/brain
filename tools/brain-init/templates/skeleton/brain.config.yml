@@ -21,8 +21,8 @@ ingestion: {{INGESTION}}
 # true (default): a PR opened by `brain-sync contribute` that only touches knowledge (_inbox/
 # captures, _attachments/, decisions/, the dimension folders, the glossary) is merged at once —
 # knowledge does not wait for a review. A PR that touches anything else (this file, .github/,
-# the README, tooling) always stays open for a human.
-# false: every contribution PR waits for a human merge.
+# the README, tooling), or that removes a filed note, always stays open for a human.
+# false: every PR opened by `brain-sync contribute` waits for a human merge.
 auto_merge: true
 
 # --- dimensions ---

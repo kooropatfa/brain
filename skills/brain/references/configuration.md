@@ -75,6 +75,7 @@ present. The `brain.yml` / `<name>.yml` layers add the behavior knobs on top.)
 | `session_capture` | `off` | `on` = the SessionEnd hook distils durable knowledge from each finished session into a Brain capture + PR. Commit `on` in a work repo's `brain.yml` to enable it for the whole team there. |
 | `session_capture_model` | `haiku` | model for the end-of-session summarizer call. |
 | `session_capture_min_lines` | `30` | transcripts shorter than this skip the summarizer entirely. |
+| `session_capture_merge` | `off` | `off` = the session digest's PR is opened with `--no-merge` and waits for a human (nobody asked for that capture, so a person sees it first). `on` = it merges like any other knowledge-only PR. |
 | `config_path` | — | override `brain.config.yml` discovery (same as `$BRAIN_CONFIG`). |
 | `token_env` | `GH_TOKEN` | name of the env var holding the GitHub token. Honored only from name-specific layers — `~/.config/<name>.yml` and project `<name>.yml`; ignored in generic `brain.yml`. |
 
@@ -132,12 +133,14 @@ per person.
 
 ## Auto-merge of contributions (`brain.config.yml`)
 `auto_merge: true` (default, also when the key is absent) — `brain-sync contribute` merges a PR
-that only touches knowledge as soon as it opens it; a PR touching the Brain's machinery always
-waits for a human. `auto_merge: false` — every contribution PR waits for a human. Read from the
-base branch on GitHub at merge time, so flipping it on the default branch takes effect for everyone
-at once. A shared fact, like the ingestion mode. One call can opt out with `--no-merge`. Full
-rules: `brain-sync-cli.md`, "Auto-merge".
+that only touches knowledge as soon as it opens it; a PR touching the Brain's machinery, or
+removing a filed note, always waits for a human. `auto_merge: false` (or any value other than
+`true`/`yes`/`on`) — every contribution PR waits for a human. Read from the base branch on GitHub
+at merge time, so flipping it on the default branch takes effect for everyone at once. A shared
+fact, like the ingestion mode. One call can opt out with `--no-merge`. Full rules:
+`brain-sync-cli.md`, "Auto-merge".
 
-This knob covers PRs opened by `brain-sync`. The CI reviewer that merges `Ingest:` PRs in
-`ingestion: action` Brains has its own switch — the `auto_merge` input of the `review-ingest.yml`
-shim (`ingestion-behavior.md`).
+This knob covers the PRs `brain-sync` opens — it does **not** reach the CI reviewer that merges
+`Ingest:` PRs in an `ingestion: action` Brain. That one has its own switch, the `auto_merge` input
+of the `review-ingest.yml` shim (`ingestion-behavior.md`). A Brain that wants a human on every
+merge sets both.

@@ -10,7 +10,7 @@ contain no engine code; the plugin is installed once and serves all bound Brains
 |---|---|---|---|
 | `connect --repo <owner/name>` | yes | the local Brain path | First clone of a knowledge repo onto this machine. Clones into `~/.brain/<name>`, scrubs the auth token from origin's remote URL, warns if `brain.config.yml` is absent. No-op (prints path) if already cloned. |
 | `read` | yes | the local Brain path | clone-or-pull. If a clone exists: `git checkout <default_branch>` then `git pull --ff-only`. Else `git clone`. Idempotent. |
-| `contribute --message "<t>"` | yes | the PR URL | branch off default -> `git add -A` -> commit (+ agent trailer) -> push -> `gh pr create` -> merge it if it is knowledge-only (see "Auto-merge"). |
+| `contribute --message "<t>"` | yes | the PR URL | fetch + branch off the remote's base -> `git add -A` -> commit (+ agent trailer) -> push -> `gh pr create` -> merge it if it is knowledge-only (see "Auto-merge") -> back to the default branch. |
 | `path` | no | the local Brain path | resolves `$BRAIN_DIR` else `~/.brain/<name>`. Works even before the clone exists (pure local computation). |
 | `config` | no | JSON | `{config_file, repo, default_branch, token_env, token_present, brain_dir}`. |
 | `help` / `-h` | no | usage | — |
@@ -58,30 +58,39 @@ GitHub and merges the PR when **every** changed path is knowledge:
 
 | Knowledge (merges) | Machinery (stays open for a human) |
 |---|---|
-| `_inbox/<capture>.md` — added, edited or removed | `brain.config.yml` |
+| a file directly in `_inbox/` — a capture added, edited, or filed away | `brain.config.yml` |
 | `_attachments/**` | `.github/**` and any other dotfile or dot-directory, at any depth |
-| `decisions/**` | `_inbox/README.md`, `_inbox/_TEMPLATE.md` (the capture schema) |
-| `<dimension>/**` for each dimension in `brain.config.yml` | `README.md` and every other root file |
+| `decisions/**` | `_inbox/README.md`, `_inbox/_TEMPLATE.md` (the capture schema), anything nested under `_inbox/` |
+| `<dimension>/**` for each entry of `dimensions:` in `brain.config.yml` | `README.md` and every other root file |
 | the glossary note (`glossary_note`, default `ubiquitous-language.md`) | any folder that is not a configured dimension |
 
 One machinery path keeps the whole PR open. A rename counts on both ends.
 
+- **Removing filed knowledge waits too.** A PR that deletes a note, an ADR, an attachment or the
+  glossary stays open — nothing that deletes knowledge merges unattended. Removing a capture from
+  `_inbox/` is filing, not deletion, and moving a note (a rename) is a move.
 - **Where the rules come from:** `auto_merge` and the dimension list are read from
   `brain.config.yml` on the PR's **base branch on GitHub** — the team's current decision, not this
   clone's copy.
 - **Opt out:** `auto_merge: false` in the Brain's `brain.config.yml` (every PR waits for a human),
-  or `--no-merge` for one call. Absent key = `true`.
+  or `--no-merge` for one call. An absent key means on; any value other than `true`/`yes`/`on`
+  means off.
 - **How it merges:** squash (one revertable commit per contribution); a merge commit or rebase when
-  the repo disallows squash. The remote branch is deleted. Then, when the base is the default
-  branch, the clone is switched back to it and fast-forwarded, and the local branch removed.
-- **Protected base branch:** a refused merge is never forced (`--admin` is never used). The PR is
-  handed to GitHub's own auto-merge, which lands it once the required checks or reviews pass; if
-  the repo has that feature off, the PR stays open.
-- **Conflicts** with the base, or an unreadable policy or file list: the PR stays open.
+  the repo disallows squash. It merges exactly the commit it pushed (`--match-head-commit`) and
+  deletes the remote branch.
+- **GitHub refuses** (a protected base branch, a conflict): the refusal is relayed and the PR
+  stays open. It is never forced — no `--admin`, and no GitHub auto-merge left armed on the branch.
+- **Default-escalate, on a clock:** an unreadable policy or file list, more files than GitHub will
+  list, or no answer within 30 seconds — the PR stays open.
 
-stderr reports the outcome on one line: `knowledge-only PR — merged into <base> (<method>)`,
-`knowledge-only PR — GitHub auto-merge armed …`, or `PR left open — <reason>`. The exit code is `0`
-in all three cases — an open PR is still a successful contribution.
+**The clone.** `contribute` branches off the remote's base branch, never off whatever the clone has
+checked out, so a PR carries its own contribution and nothing else. Afterwards it always returns
+the clone to the default branch: a merged contribution is pulled in and its local branch removed;
+one left open keeps its local branch, off the working copy.
+
+stderr reports the outcome on one line: `knowledge-only PR — merged into <base> (<method>)` or
+`PR left open — <reason>`. The exit code is `0` either way — an open PR is still a successful
+contribution.
 
 ## stdout vs stderr (important for scripting)
 - **stdout** carries the result only: the path (`connect`/`read`/`path`), the PR URL (`contribute`),
@@ -131,8 +140,8 @@ BRAIN=$(node "<plugin>/tools/brain-sync/brain-sync.mjs" read --brain <name>)   #
 node "<plugin>/tools/brain-sync/brain-sync.mjs" contribute --brain <name> --message "Capture: <title>"
 ```
 Note: `contribute` operates on the **Brain clone** (`~/.brain/<name>`), not your project. Edit files
-under the path `read` prints, then `contribute` from anywhere. After a merge the clone is already
-current; after a PR left open, run `read` again to get back on the default branch.
+under the path `read` prints, then `contribute` from anywhere. Afterwards the clone is back on the
+default branch — current if the PR merged, unchanged if it was left open.
 
 ## `.brains.yml` binding guard (contribute)
 A project declares its Brain(s) in a `.brains.yml` (`use: [<names>]`, walking up from cwd; fallback

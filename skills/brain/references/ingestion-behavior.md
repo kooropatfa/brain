@@ -8,8 +8,9 @@ expect, so you can set the user's expectations and not duplicate the work.
 ## Stage 0 — the contribution PR (`brain-sync contribute`)
 - **Knowledge-only PR** (captures, notes, ADRs, attachments, the glossary) → merged on the spot,
   no review wait. That merge is the push Stage 1 listens for.
-- **PR touching the Brain's machinery** (`brain.config.yml`, `.github/`, README, tooling), a Brain
-  with `auto_merge: false`, or `--no-merge` → left open; nothing below runs until a human merges it.
+- **PR touching the Brain's machinery** (`brain.config.yml`, `.github/`, README, tooling) or
+  removing a filed note, a Brain with `auto_merge: false`, or `--no-merge` → left open; nothing
+  below runs until a human merges it.
 
 ## Stage 1 — the ingestion Action (`.github/workflows/ingest.yml`)
 - **Trigger:** `push` to the **default branch only** touching `_inbox/**`, or manual

@@ -57,7 +57,7 @@ start and let it override the defaults below; if absent, use the defaults. See
 | `proactive` | `true` | whether you offer to save things unprompted. |
 | `offer_cap` | `2` | max proactive offers per session. |
 | `dimensions` | all | which dimension folders you read first. |
-| `session_capture` | `off` | `on` = a SessionEnd hook auto-captures durable session knowledge into the Brain. |
+| `session_capture` | `off` | `on` = a SessionEnd hook auto-captures durable session knowledge into the Brain. Its PR waits for a human unless `session_capture_merge: on`. |
 
 Resolve in this order (later wins): defaults → `~/.config/brain.yml` → `~/.config/<name>.yml` →
 project `brain.yml` → project `<name>.yml`. See `references/configuration.md` for the full layer spec.
@@ -266,14 +266,16 @@ changes, and merges it at once when every one of them is knowledge: `_inbox/` ca
 `_attachments/`, `decisions/`, the Brain's dimension folders, the glossary note. Its stderr says
 which way it went:
 
-- `knowledge-only PR — merged into <base>` — landed. Your clone is back on the default branch and
-  current.
-- `knowledge-only PR — GitHub auto-merge armed` — the base branch is protected; GitHub lands the PR
-  once its required checks or reviews pass.
-- `PR left open — <reason>` — it touches the Brain's **machinery** (`brain.config.yml`, `.github/`,
-  the README, tooling, dotfiles, the `_inbox/` schema docs), or the Brain set `auto_merge: false`
-  in its `brain.config.yml`, or you passed `--no-merge`. A human lands that one — tell the user
-  why it is waiting.
+- `knowledge-only PR — merged into <base>` — landed, and pulled into your clone.
+- `PR left open — <reason>` — a human lands this one; tell the user why it is waiting. The reasons:
+  it touches the Brain's **machinery** (`brain.config.yml`, `.github/`, the README, tooling,
+  dotfiles, the `_inbox/` schema docs); it **removes filed knowledge** (a note, an ADR, an
+  attachment — filing a capture out of `_inbox/` is not a removal); the Brain set
+  `auto_merge: false` in its `brain.config.yml`; you passed `--no-merge`; or GitHub refused the
+  merge (a conflict, a protected branch) — never forced.
+
+Either way your clone ends up back on the default branch; a PR left open keeps its work on its
+own branch, off your working copy, until it lands.
 
 Keep a machinery change in its own PR: one machinery path holds the whole PR open, the knowledge
 in it included.
@@ -293,7 +295,7 @@ Point the user at your PR link — that's their confirmation. Detail:
 ```
 contribute (report the PR URL and whether it merged)
   → merged: your clone is already current — nothing to do
-  → left open / armed: re-pull:  node <plugin>/tools/brain-sync/brain-sync.mjs read --brain <name>
+  → left open: nothing to do either — say why it waits; its content reaches the clone once it lands
   → action mode, optional, bounded: gh pr view <ingest-PR> --json state,mergedAt   (cap ~2 min, no busy-wait)
   → on merge of the Ingest PR: read again so your local Brain has the distilled note
   → not merged yet? next session's preflight catches up.

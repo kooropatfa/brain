@@ -76,8 +76,8 @@ opts out with `auto_merge: false` in its review-ingest shim.
 **Knowledge does not wait for a review; the Brain's machinery always does.** The PR your agent
 opens is merged on the spot when every file in it is knowledge — captures, notes, decisions,
 attachments, the glossary. A PR that touches `brain.config.yml`, `.github/`, the README or any
-tooling stays open until a human lands it. One line in `brain.config.yml` — `auto_merge: false` —
-puts a human back on every merge.
+tooling, or that removes a filed note, stays open until a human lands it. One line in
+`brain.config.yml` — `auto_merge: false` — makes every PR your agents open wait for a human.
 
 Two ingestion modes, chosen per Brain in its `brain.config.yml`:
 
