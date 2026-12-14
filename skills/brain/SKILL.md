@@ -31,7 +31,8 @@ adds no new machinery.
 2. **Need context:** read files under `~/.brain/<name>` — `grep` the dimension folders.
 3. **User says "add this to the brain":** write a capture into `~/.brain/<name>/_inbox/`, then
    `brain-sync contribute --brain <name> --message "Capture: <title>"`. Report the PR link.
-4. **Never merge a Brain PR.** You open them; a reviewer lands them.
+4. **Knowledge merges itself; you never merge by hand.** `contribute` merges a PR that only
+   touches knowledge the moment it opens it. A PR it leaves open is a human's to land.
 
 That's it. The sections below are detail for when you need it.
 
@@ -62,7 +63,9 @@ Resolve in this order (later wins): defaults → `~/.config/brain.yml` → `~/.c
 project `brain.yml` → project `<name>.yml`. See `references/configuration.md` for the full layer spec.
 
 ## Hard rules
-- **Never merge, approve, or enable auto-merge** on a Brain PR. You open PRs; reviewers land them.
+- **Never merge or approve a Brain PR by hand.** `brain-sync contribute` merges knowledge-only PRs
+  itself (§4). A PR it leaves open touches the Brain's machinery, or belongs to a Brain that opted
+  out — a human lands that one. Never reach for `--admin`.
 - **Never fabricate frontmatter.** Omit a field you can't fill truthfully — a wrong value misleads the
   classifier.
 - **Never save something proactively without a yes.** Offer, then wait. (And only if `proactive` is on.)
@@ -235,6 +238,7 @@ yourself before contributing:
 3. Delete the capture from `_inbox/` — the filed note replaces it; paste the raw material verbatim
    into the PR body so fidelity survives review.
 4. Contribute ONE PR: `brain-sync contribute --brain <name> --message "Ingest: <title>" --body "<raw capture>"`.
+   It is knowledge-only, so it merges on the spot (§4).
 5. Inbox sweep: when the synced clone holds pending `_inbox/` captures (dropped via GitHub web or
    integrations), offer once per session to ingest them the same way.
 
@@ -257,25 +261,44 @@ declined item. On a yes → run the on-command steps above. Heuristics: `referen
 ---
 
 ## 4. What happens after you contribute
-Your push fires the **ingestion Action**: it classifies the capture, distils a clean note, files it
-(ADRs → `decisions/`), adds `[[cross-links]]` and a one-line MOC backlink, removes the capture from
+**Knowledge does not wait for a review.** `contribute` opens the PR, asks GitHub which files it
+changes, and merges it at once when every one of them is knowledge: `_inbox/` captures,
+`_attachments/`, `decisions/`, the Brain's dimension folders, the glossary note. Its stderr says
+which way it went:
+
+- `knowledge-only PR — merged into <base>` — landed. Your clone is back on the default branch and
+  current.
+- `knowledge-only PR — GitHub auto-merge armed` — the base branch is protected; GitHub lands the PR
+  once its required checks or reviews pass.
+- `PR left open — <reason>` — it touches the Brain's **machinery** (`brain.config.yml`, `.github/`,
+  the README, tooling, dotfiles, the `_inbox/` schema docs), or the Brain set `auto_merge: false`
+  in its `brain.config.yml`, or you passed `--no-merge`. A human lands that one — tell the user
+  why it is waiting.
+
+Keep a machinery change in its own PR: one machinery path holds the whole PR open, the knowledge
+in it included.
+
+In an `ingestion: action` Brain, the merge of your `Capture: …` PR is the push that fires the
+**ingestion Action**: it classifies the capture, distils a clean note, files it (ADRs →
+`decisions/`), adds `[[cross-links]]` and a one-line MOC backlink, removes the capture from
 `_inbox/`, opens an `Ingest: …` PR, and files an issue per genuine action item. A separate automated
 reviewer checks ingestion PRs and by default auto-merges (squash) the clean ones; anything
 questionable is escalated to a human (a repo can require a human on every merge via `auto_merge:
-false` in its review shim).
-Point the user at your `Capture: …` PR — that's their confirmation. (In `ingestion: local`
-instances nothing fires after your push — your `Ingest:` PR IS the whole pipeline.) Detail:
+false` in its review shim). In an `ingestion: local` Brain nothing fires after the merge — your
+`Ingest:` PR IS the whole pipeline.
+Point the user at your PR link — that's their confirmation. Detail:
 `references/ingestion-behavior.md`.
 
 ## 5. After contributing — stay current
 ```
-open PR (report the URL)
-  → re-pull:  node <plugin>/tools/brain-sync/brain-sync.mjs read --brain <name>
-  → optional, bounded: gh pr view <ingest-PR> --json state,mergedAt   (cap ~2 min, no busy-wait)
-  → on merge: read again so your local Brain is current
+contribute (report the PR URL and whether it merged)
+  → merged: your clone is already current — nothing to do
+  → left open / armed: re-pull:  node <plugin>/tools/brain-sync/brain-sync.mjs read --brain <name>
+  → action mode, optional, bounded: gh pr view <ingest-PR> --json state,mergedAt   (cap ~2 min, no busy-wait)
+  → on merge of the Ingest PR: read again so your local Brain has the distilled note
   → not merged yet? next session's preflight catches up.
 ```
-Never merge / approve / auto-merge.
+Never merge or approve by hand — `contribute` has already merged what may merge.
 
 ---
 
