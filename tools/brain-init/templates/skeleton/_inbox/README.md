@@ -11,7 +11,9 @@ talk / note  →  _inbox/<source>-<YYYY-MM-DD-HHMM>.md  →  GitHub Action  → 
 
 Nothing in `_inbox/` is permanent. A capture is **raw input**; once the Action distils it into a
 dimension folder, the ingestion PR moves the original out of `_inbox/`. If you see files piling up
-here, the pipeline hasn't run or a PR is waiting for review — not a place to browse for knowledge.
+here, the pipeline hasn't run or an ingestion PR was flagged for a human — not a place to browse
+for knowledge. (The PR that *adds* a capture never waits: it is knowledge-only, so `brain-sync
+contribute` merges it at once.)
 
 ## Filename convention
 

@@ -35,7 +35,11 @@ BRAIN_TOOL="$SKILL_DIR/scripts/brain-tool.mjs"
 4. When asked to save knowledge, write a raw capture into `~/.brain/<name>/_inbox/`, validate it,
    then open a Brain PR:
    `BRAIN_AGENT_TRAILER="Co-Authored-By: OpenAI Codex <codex@openai.com>" node "$BRAIN_TOOL" brain-sync contribute --brain <name> --message "Capture: <title>"`.
-5. Never merge, approve, or enable auto-merge on Brain PRs. Open the PR and report its URL.
+5. Never merge or approve a Brain PR by hand. `brain-sync contribute` merges a PR that only touches
+   knowledge (`_inbox/` captures, `_attachments/`, `decisions/`, dimension folders, the glossary)
+   as soon as it opens it; one that touches the Brain's machinery (`brain.config.yml`, `.github/`,
+   README, tooling) or removes a filed note stays open for a human. Report the PR URL and the
+   outcome it printed on stderr.
 
 ## Binding
 

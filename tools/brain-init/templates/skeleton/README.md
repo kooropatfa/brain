@@ -28,7 +28,8 @@ once per machine as agent integrations for Claude Code, Codex, or future adapter
 
 ```
 you: "add this to the brain" ──► your agent writes a raw capture into _inbox/
-                                 and opens a small PR            (seconds)
+                                 and opens a small PR — knowledge-only,
+                                 so it merges at once            (seconds)
                                         │
                                         ▼
                        the pipeline (your session agent in local mode,
@@ -37,7 +38,8 @@ you: "add this to the brain" ──► your agent writes a raw capture into _inb
                        dimension with [[cross-links]], opens an "Ingest:" PR
                                         │
                                         ▼
-                       a human reviews and merges                (one click)
+                       a clean PR merges by itself; a flagged one
+                       waits for a human                 (one click)
                                         │
                                         ▼
                        every teammate's agent pulls the Brain at the start
@@ -50,8 +52,14 @@ auto-merge by default** — a deterministic structural reviewer checks each one 
 those matching the known-safe shape; anything questionable is escalated to a human, never merged.
 To require a human on every merge, set `auto_merge: false` in this repo's review-ingest shim.
 
-The PR link your agent gives you **is** the confirmation. You never touch a format, a folder, or a
-merge button.
+**Knowledge does not wait for a review; this repo's machinery always does.** A PR your agent opens
+merges on the spot when every file in it is knowledge — captures, notes, decisions, attachments,
+the glossary. A PR that touches `brain.config.yml`, `.github/`, this README or any tooling, or
+that removes a filed note, stays open until a human lands it. To make every PR your agents open
+wait for a human, set `auto_merge: false` in [`brain.config.yml`](./brain.config.yml).
+
+The PR link your agent gives you **is** the confirmation. You never touch a format or a folder —
+and a merge button only for changes to the Brain's own machinery.
 
 ---
 

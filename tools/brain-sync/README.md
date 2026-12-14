@@ -9,7 +9,8 @@ contain no engine code. It does three things:
 - **read** — clone-or-pull a Brain into its known local path, so an agent can load the relevant
   knowledge into context.
 - **contribute** — from a local edit, branch + commit + open a **pull request** against the Brain
-  repo, so machine-written knowledge is reviewed like code (diffed, attributed, reversible).
+  repo, so machine-written knowledge is diffed, attributed and reversible like code — and merge it
+  right away when it only touches knowledge. A PR that touches the Brain's machinery waits for a human.
 
 Brains are addressed by name: `--brain <name>` targets the clone under `~/.brain/<name>`, whose own
 `brain.config.yml` names the remote — no project-level config needed. Without `--brain`, the helper
@@ -60,12 +61,33 @@ node tools/brain-sync/brain-sync.mjs read --brain <name>
 node tools/brain-sync/brain-sync.mjs contribute --brain <name> --message "Add ADR-0007: foo decision"
 ```
 
-`contribute` creates a branch off the Brain's default branch, commits all local changes in the clone
-(with an agent co-author trailer), pushes, and opens a PR. It prints the **PR URL** on stdout. It
-never merges — review and merge happen in the Brain repo, by a human (per the Brain deploy gate).
+`contribute` commits all local changes in the clone on a new branch (with an agent co-author
+trailer), pushes, and opens a PR that carries that contribution and nothing else — commits the
+clone happens to be sitting on that the default branch does not have are left out. It prints the
+**PR URL** on stdout.
+
+Then it decides whether the PR may merge without a review, from the list of files GitHub reports
+for it:
+
+- **Knowledge-only** — every changed path is a capture in `_inbox/`, under `_attachments/`,
+  `decisions/` or a configured dimension folder, or is the glossary note. The PR is **merged at
+  once** (squash, exactly the commit that was pushed, remote branch deleted).
+- **Anything else is the Brain's machinery** — `brain.config.yml`, `.github/`, the README, tooling,
+  dotfiles, the `_inbox/` schema docs, a `CODEOWNERS` file. One such path and the PR **stays open
+  for a human**. So does a PR that **deletes a filed file** (a note, an ADR, an attachment).
+
+A Brain turns this off with `auto_merge: false` in its `brain.config.yml`; `--no-merge` turns it
+off for one call. A refusal from GitHub — a protected base branch, a conflict — is relayed and
+the PR stays open; nothing is forced. stderr says which way it went; the exit code is `0` either
+way. Full rules: [`brain-sync-cli.md`](../../skills/brain/references/brain-sync-cli.md), "Auto-merge".
+
+Once the PR exists, the clone is returned to the default branch: a merged contribution is pulled
+in, one left open stays on its own branch. If the push fails, no PR is opened and your edits are
+given back uncommitted, so a retry works.
 
 Options: `--branch <name>` (default `brain-sync/<slug>-<hash>`), `--body <text>`, `--base <branch>`
-(default = config `default_branch`), `--dry-run` (commit locally, skip push + PR).
+(default = config `default_branch`), `--no-merge` (leave the PR for a human), `--dry-run` (commit
+locally, skip push + PR).
 
 ### Inspect (no network)
 
@@ -83,7 +105,12 @@ With `--brain <name>` there is nothing to configure in your project: the clone's
 repo: owner/name          # REQUIRED — the knowledge repo this Brain syncs with
 default_branch: main      # optional, default "main"
 token_env: GH_TOKEN       # optional, default "GH_TOKEN" — name of the env var holding the token
+auto_merge: true          # optional, default true — anything but true/yes/on = every contribution PR waits for a human
 ```
+
+`auto_merge` and the dimension list are read from the **base branch on GitHub** when `contribute`
+decides about a merge, not from the local clone — the Brain's default branch is the one place that
+sets the policy.
 
 **Legacy walk-up mode** (no `--brain` given): the helper finds a `brain.config.yml` by walking up
 from the current directory (override with `--config` or `$BRAIN_CONFIG`). Kept as the
@@ -110,9 +137,23 @@ the duration of the push/pull and then scrubbed from `.git/config`.
 - **Pure Node, no dependencies** — atomic commits with an agent co-author trailer; nothing to
   `npm install`.
 - **Scalar-only config reader.** The helper reads only the top-level scalar keys it needs (`repo`,
-  `default_branch`, `token_env`). It deliberately does **not** parse YAML arrays or block lists, so it
-  cannot mis-handle a list value (the inline-array pitfall that affected a different, array-parsing
-  tool in this project). If `brain.config.yml` ever needs a list for brain-sync, add a parser then.
+  `default_branch`, `token_env`, `auto_merge`, `glossary_note`). It deliberately does **not** parse
+  YAML arrays or block lists, so it cannot mis-handle a list value (the inline-array pitfall that
+  affected a different, array-parsing tool in this project). The one list it needs — the dimension
+  names, for the auto-merge decision — is read off the `- name: <x>` lines of the `dimensions:`
+  block with a single regex, in the name grammar `brain-init` enforces; a name it cannot read
+  simply is not a knowledge folder, and the PR stays open.
+- **Auto-merge is default-escalate.** A PR merges only when every path in it is provably knowledge
+  and no filed file is deleted; an unreadable policy, an unlisted file, an unknown folder, a
+  conflict, a refusal from GitHub or no answer within 30 seconds all leave it open. Nothing is
+  ever forced past branch protection, no GitHub auto-merge is left armed on a branch, and a PR is
+  called merged only after GitHub confirms it.
+- **The clone is never left on a contribution branch.** A parked clone stacks the next
+  contribution on the previous one, and any other tool that pushes from the clone would push that
+  branch's commits with it. So `contribute` keeps commits the base does not have out of the PR,
+  and returns the clone to the default branch once the PR exists.
+- **A failed contribute is retryable.** Until the push lands, any failure turns the commit back
+  into uncommitted edits on the branch the clone started on.
 - **No coupling to repo structure.** brain-sync targets the Brain as an external repo over HTTPS; it
   does **not** use a Git submodule (rejected for the MVP) or a live Obsidian-MCP vault (deferred). It
   works whether or not the consuming project has decided how to mount the Brain.

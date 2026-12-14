@@ -20,7 +20,9 @@
 //     --bare, so it loads no hooks itself — no recursion. The distillation is memoized per model,
 //     so N bound brains pay for at most one summarizer call per model.
 //   • The digest carries knowledge, not transcripts: no secrets, no big code dumps (enforced by
-//     the summarizer prompt; the ingest PR review is the safety net).
+//     the summarizer prompt; the Capture PR is the safety net). Nobody asked for this capture, so
+//     its PR is opened with --no-merge and waits for a human — unless `session_capture_merge: on`
+//     lets it take the normal knowledge auto-merge.
 //
 // Pure Node, zero deps, same conventions as tools/brain-sync/brain-sync.mjs.
 //
@@ -31,6 +33,7 @@
 //   session_capture           off (default) | on
 //   session_capture_model     haiku (default) — model for the summarizer call
 //   session_capture_min_lines 30 (default)   — skip transcripts shorter than this (trivial sessions)
+//   session_capture_merge     off (default)  — on = the digest PR merges like any knowledge-only PR
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -98,7 +101,7 @@ function findUp(filename) {
 // setting brain_dir would silently map every bound name onto one clone.
 const IDENTITY_KNOBS = ["brain_dir", "token_env"];
 function loadKnobs(name) {
-  const cfg = { session_capture: "off", session_capture_model: "haiku", session_capture_min_lines: "30", brain_dir: null, token_env: null };
+  const cfg = { session_capture: "off", session_capture_model: "haiku", session_capture_min_lines: "30", session_capture_merge: "off", brain_dir: null, token_env: null };
   for (const [file, nameSpecific] of [
     [path.join(os.homedir(), ".config", "brain.yml"), false],
     [path.join(os.homedir(), ".config", name + ".yml"), true],
@@ -210,7 +213,8 @@ for (const name of binding) {
   // stderr line, move on. The inner try/finally still guarantees the lock release.
   try {
     const cfg = loadKnobs(name);
-    if (!["on", "true", "yes"].includes(String(cfg.session_capture).toLowerCase())) continue;
+    const isOn = (v) => ["on", "true", "yes"].includes(String(v).toLowerCase());
+    if (!isOn(cfg.session_capture)) continue;
     log(`session_capture is on for '${name}' — checking transcript`);
 
     const minLines = parseInt(cfg.session_capture_min_lines, 10) || 30;
@@ -236,7 +240,8 @@ for (const name of binding) {
     // must not interleave. mkdir is the portable atomic lock; a stale one (>10 min) is stolen.
     const lockDir = path.join(BRAIN, ".git", "session-capture.lock");
     function acquireLock() {
-      for (let i = 0; i < 5; i++) {
+      // ~30s of patience: the holder's `contribute` fetches, pushes and may merge under this lock.
+      for (let i = 0; i < 15; i++) {
         try { fs.mkdirSync(lockDir); return true; } catch {}
         try {
           if (Date.now() - fs.statSync(lockDir).mtimeMs > 10 * 60_000) { fs.rmdirSync(lockDir); continue; }
@@ -310,7 +315,10 @@ for (const name of binding) {
         continue;
       }
 
-      const contrib = run(process.execPath, [brainSync, "contribute", "--brain", name, "--message", `Capture: ${digest.title}`], { env: syncEnv });
+      const contrib = run(process.execPath, [
+        brainSync, "contribute", "--brain", name, "--message", `Capture: ${digest.title}`,
+        ...(isOn(cfg.session_capture_merge) ? [] : ["--no-merge"]),
+      ], { env: syncEnv });
       if (contrib.code !== 0) {
         fs.rmSync(path.join(BRAIN, captureRel), { force: true });
         log(`brain-sync contribute failed for '${name}': ` + (contrib.err || contrib.out).slice(0, 400));

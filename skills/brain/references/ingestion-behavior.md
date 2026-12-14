@@ -1,14 +1,22 @@
 # What happens after a capture lands (the ingestion pipeline)
 
-You drop a capture into `_inbox/` and push (via `brain-sync contribute`). From there the pipeline is
-automatic — two GitHub workflows in the Brain repo. This is what to expect, so you can set the user's
-expectations and not duplicate the work.
+You drop a capture into `_inbox/` and run `brain-sync contribute`. It opens the `Capture:` PR and —
+because a capture is knowledge-only — merges it right away (`brain-sync-cli.md`, "Auto-merge").
+From there the pipeline is automatic — two GitHub workflows in the Brain repo. This is what to
+expect, so you can set the user's expectations and not duplicate the work.
+
+## Stage 0 — the contribution PR (`brain-sync contribute`)
+- **Knowledge-only PR** (captures, notes, ADRs, attachments, the glossary) → merged on the spot,
+  no review wait. That merge is the push Stage 1 listens for.
+- **PR touching the Brain's machinery** (`brain.config.yml`, `.github/`, README, tooling) or
+  removing a filed note, a Brain with `auto_merge: false`, or `--no-merge` → left open; nothing
+  below runs until a human merges it.
 
 ## Stage 1 — the ingestion Action (`.github/workflows/ingest.yml`)
 - **Trigger:** `push` to the **default branch only** touching `_inbox/**`, or manual
   `workflow_dispatch`. Main-only on purpose: firing on every branch would mass-ingest whatever sits
   in `_inbox/` on each new contribute branch's first push. A capture pushed on a `brain-sync` branch
-  is ingested when its `Capture:` PR merges to main.
+  is ingested when its `Capture:` PR merges to main — which Stage 0 does at once.
 - **What it runs:** Claude headless via the CLI — `claude -p --bare --model claude-opus-4-8
   --max-budget-usd 5` (not the marketplace `claude-code-action`, which rejects `push` events) — with a
   per-capture deterministic **context pack** from `tools/classifier/context.mjs` and the classifier spec
@@ -49,9 +57,11 @@ expectations and not duplicate the work.
 > auto-merges; either way, anything questionable still waits for a human.
 
 ## What this means for your contribution loop
-- After `brain-sync contribute`, point the user at the **brain-sync PR** (`Capture: …`) — that's the
-  confirmation the capture landed. The Action then opens its own `Ingest: …` PR.
-- The distilled note appears in the Brain only after the ingestion PR **merges** (human-merged,
-  unless the Brain opted in to auto-merge).
+- After `brain-sync contribute`, point the user at the **brain-sync PR** (`Capture: …`) and say
+  whether it merged — that's the confirmation the capture landed. The Action then opens its own
+  `Ingest: …` PR.
+- The distilled note appears in the Brain only after the ingestion PR **merges** (automatic for a
+  clean PR, unless the Brain opted out; a flagged one waits for a human).
   Re-pull (`brain-sync read`) after merge to pick it up; otherwise next session's preflight catches up.
-- You never write the distilled note, file it, create the issues, or merge. The pipeline owns all of it.
+- You never write the distilled note, file it, create the issues, or merge by hand. The pipeline
+  owns all of it.
