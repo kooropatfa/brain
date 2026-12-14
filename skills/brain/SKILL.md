@@ -240,7 +240,10 @@ yourself before contributing:
 4. Contribute ONE PR: `brain-sync contribute --brain <name> --message "Ingest: <title>" --body "<raw capture>"`.
    It is knowledge-only, so it merges on the spot (§4).
 5. Inbox sweep: when the synced clone holds pending `_inbox/` captures (dropped via GitHub web or
-   integrations), offer once per session to ingest them the same way.
+   integrations), offer once per session to ingest them the same way. First rule out captures an
+   open PR already files (`gh pr list --repo <owner/name> --state open`): a held `Ingest:` PR
+   leaves its capture in `_inbox/` on the default branch until it lands, and ingesting it again
+   makes a duplicate note.
 
 In `action` mode (the team/CI option — the scaffolder default is `local`) you NEVER write the
 distilled note yourself — the pipeline does.
@@ -267,15 +270,21 @@ changes, and merges it at once when every one of them is knowledge: `_inbox/` ca
 which way it went:
 
 - `knowledge-only PR — merged into <base>` — landed, and pulled into your clone.
+- `knowledge-only PR — GitHub accepted the merge but has not landed it yet` — the base branch
+  has a merge queue; GitHub lands it. Report it as queued, not as merged.
 - `PR left open — <reason>` — a human lands this one; tell the user why it is waiting. The reasons:
   it touches the Brain's **machinery** (`brain.config.yml`, `.github/`, the README, tooling,
-  dotfiles, the `_inbox/` schema docs); it **removes filed knowledge** (a note, an ADR, an
-  attachment — filing a capture out of `_inbox/` is not a removal); the Brain set
-  `auto_merge: false` in its `brain.config.yml`; you passed `--no-merge`; or GitHub refused the
-  merge (a conflict, a protected branch) — never forced.
+  dotfiles, the `_inbox/` schema docs, a `CODEOWNERS` file); it **deletes a filed file** (a
+  note, an ADR, an attachment — filing a capture out of `_inbox/` is not a deletion); the Brain
+  set `auto_merge: false` in its `brain.config.yml`; you passed `--no-merge`; or GitHub refused
+  the merge (a conflict, a protected branch) — never forced.
 
-Either way your clone ends up back on the default branch; a PR left open keeps its work on its
+Once the PR exists your clone is back on the default branch; a PR left open keeps its work on its
 own branch, off your working copy, until it lands.
+
+A non-zero exit means **no PR was opened**. After a failed push your edits are back in the clone,
+uncommitted — fix what the error names and run `contribute` again. Never report a capture as
+saved without a PR URL.
 
 Keep a machinery change in its own PR: one machinery path holds the whole PR open, the knowledge
 in it included.

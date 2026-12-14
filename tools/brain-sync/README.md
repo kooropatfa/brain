@@ -61,9 +61,10 @@ node tools/brain-sync/brain-sync.mjs read --brain <name>
 node tools/brain-sync/brain-sync.mjs contribute --brain <name> --message "Add ADR-0007: foo decision"
 ```
 
-`contribute` fetches the Brain's default branch and creates a branch off its tip — never off
-whatever the clone has checked out — commits all local changes in the clone (with an agent
-co-author trailer), pushes, and opens a PR. It prints the **PR URL** on stdout.
+`contribute` commits all local changes in the clone on a new branch (with an agent co-author
+trailer), pushes, and opens a PR that carries that contribution and nothing else — commits the
+clone happens to be sitting on that the default branch does not have are left out. It prints the
+**PR URL** on stdout.
 
 Then it decides whether the PR may merge without a review, from the list of files GitHub reports
 for it:
@@ -72,16 +73,17 @@ for it:
   `decisions/` or a configured dimension folder, or is the glossary note. The PR is **merged at
   once** (squash, exactly the commit that was pushed, remote branch deleted).
 - **Anything else is the Brain's machinery** — `brain.config.yml`, `.github/`, the README, tooling,
-  dotfiles, the `_inbox/` schema docs. One such path and the PR **stays open for a human**. So does
-  a PR that **removes filed knowledge** (a note, an ADR, an attachment).
+  dotfiles, the `_inbox/` schema docs, a `CODEOWNERS` file. One such path and the PR **stays open
+  for a human**. So does a PR that **deletes a filed file** (a note, an ADR, an attachment).
 
 A Brain turns this off with `auto_merge: false` in its `brain.config.yml`; `--no-merge` turns it
 off for one call. A refusal from GitHub — a protected base branch, a conflict — is relayed and
 the PR stays open; nothing is forced. stderr says which way it went; the exit code is `0` either
 way. Full rules: [`brain-sync-cli.md`](../../skills/brain/references/brain-sync-cli.md), "Auto-merge".
 
-Whatever the outcome, `contribute` ends with the clone back on the default branch: a merged
-contribution is pulled in, one left open stays on its own branch.
+Once the PR exists, the clone is returned to the default branch: a merged contribution is pulled
+in, one left open stays on its own branch. If the push fails, no PR is opened and your edits are
+given back uncommitted, so a retry works.
 
 Options: `--branch <name>` (default `brain-sync/<slug>-<hash>`), `--body <text>`, `--base <branch>`
 (default = config `default_branch`), `--no-merge` (leave the PR for a human), `--dry-run` (commit
@@ -142,13 +144,16 @@ the duration of the push/pull and then scrubbed from `.git/config`.
   block with a single regex, in the name grammar `brain-init` enforces; a name it cannot read
   simply is not a knowledge folder, and the PR stays open.
 - **Auto-merge is default-escalate.** A PR merges only when every path in it is provably knowledge
-  and nothing filed is removed; an unreadable policy, an unlisted file, an unknown folder, a
+  and no filed file is deleted; an unreadable policy, an unlisted file, an unknown folder, a
   conflict, a refusal from GitHub or no answer within 30 seconds all leave it open. Nothing is
-  ever forced past branch protection, and no GitHub auto-merge is left armed on a branch.
+  ever forced past branch protection, no GitHub auto-merge is left armed on a branch, and a PR is
+  called merged only after GitHub confirms it.
 - **The clone is never left on a contribution branch.** A parked clone stacks the next
   contribution on the previous one, and any other tool that pushes from the clone would push that
-  branch's commits with it — so `contribute` starts from the remote's base and ends on the default
-  branch, every time.
+  branch's commits with it. So `contribute` keeps commits the base does not have out of the PR,
+  and returns the clone to the default branch once the PR exists.
+- **A failed contribute is retryable.** Until the push lands, any failure turns the commit back
+  into uncommitted edits on the branch the clone started on.
 - **No coupling to repo structure.** brain-sync targets the Brain as an external repo over HTTPS; it
   does **not** use a Git submodule (rejected for the MVP) or a live Obsidian-MCP vault (deferred). It
   works whether or not the consuming project has decided how to mount the Brain.
