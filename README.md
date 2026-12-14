@@ -50,7 +50,8 @@ is `.md` files in Git, readable by anything — today, and in ten years.
 
 ```
 you: "add this to the brain" ──► your agent writes a raw capture into the
-                                 brain's _inbox/ and opens a small PR   (seconds)
+                                 brain's _inbox/ and opens a small PR —
+                                 knowledge-only, so it merges at once   (seconds)
                                         │
                                         ▼
                        the pipeline (your session agent in local mode,
@@ -71,6 +72,12 @@ ingestion PRs auto-merge by default** — a deterministic structural reviewer ch
 squash-merges those matching the known-safe shape; anything failing a check or carrying a
 confidence flag is escalated to a human, never merged. A Brain that wants a human on every merge
 opts out with `auto_merge: false` in its review-ingest shim.
+
+**Knowledge does not wait for a review; the Brain's machinery always does.** The PR your agent
+opens is merged on the spot when every file in it is knowledge — captures, notes, decisions,
+attachments, the glossary. A PR that touches `brain.config.yml`, `.github/`, the README or any
+tooling stays open until a human lands it. One line in `brain.config.yml` — `auto_merge: false` —
+puts a human back on every merge.
 
 Two ingestion modes, chosen per Brain in its `brain.config.yml`:
 

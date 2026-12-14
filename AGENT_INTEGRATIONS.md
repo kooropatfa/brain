@@ -116,7 +116,8 @@ Every new agent integration should implement these pieces:
    - read the Brain before non-trivial work;
    - write raw captures to `_inbox/`;
    - validate captures before contributing;
-   - never merge Brain PRs;
+   - never merge or approve Brain PRs by hand — `brain-sync contribute` merges knowledge-only PRs
+     itself and leaves PRs that touch the Brain's machinery open for a human;
    - use an agent-specific `BRAIN_AGENT_TRAILER`.
 
 4. Contribution attribution

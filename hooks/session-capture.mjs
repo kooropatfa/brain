@@ -20,7 +20,8 @@
 //     --bare, so it loads no hooks itself — no recursion. The distillation is memoized per model,
 //     so N bound brains pay for at most one summarizer call per model.
 //   • The digest carries knowledge, not transcripts: no secrets, no big code dumps (enforced by
-//     the summarizer prompt; the ingest PR review is the safety net).
+//     the summarizer prompt — the only gate: a capture is knowledge-only, so `contribute` merges
+//     its PR at once unless the Brain sets `auto_merge: false` in its brain.config.yml).
 //
 // Pure Node, zero deps, same conventions as tools/brain-sync/brain-sync.mjs.
 //
